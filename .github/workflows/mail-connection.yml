@@ -1,0 +1,57 @@
+name: Check Gmail connection
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [fix/alert-email-delivery]
+    paths: ['.github/workflows/mail-connection.yml']
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Check Gmail transport and authentication without sending a message
+        env:
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import smtplib
+          import ssl
+          import sys
+
+          context = ssl.create_default_context()
+          succeeded = False
+          for port in (465, 587):
+              client = None
+              stage = "connection and greeting"
+              try:
+                  if port == 465:
+                      client = smtplib.SMTP_SSL("smtp.gmail.com", port, timeout=12, context=context)
+                  else:
+                      client = smtplib.SMTP("smtp.gmail.com", port, timeout=12)
+                      stage = "STARTTLS"
+                      client.starttls(context=context)
+                  stage = "secure EHLO"
+                  code, _ = client.ehlo()
+                  if code != 250:
+                      raise smtplib.SMTPHeloError(code, b"")
+                  print(f"Port {port}: verified TLS and SMTP greeting", flush=True)
+                  stage = "login"
+                  client.login(os.environ["GMAIL_ADDRESS"], os.environ["GMAIL_APP_PASSWORD"])
+                  print(f"Port {port}: authenticated", flush=True)
+                  succeeded = True
+              except (OSError, smtplib.SMTPException) as error:
+                  code = getattr(error, "smtp_code", None)
+                  print(f"Port {port}: {stage} failed ({type(error).__name__}, response {code})", flush=True)
+                  if isinstance(error, smtplib.SMTPAuthenticationError):
+                      break
+              finally:
+                  if client is not None:
+                      client.close()
+          sys.exit(0 if succeeded else 1)
+          PY
