@@ -1,0 +1,29 @@
+name: Check Gmail connection
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['job_alerts/delivery.py', '.github/workflows/mail-connection.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Authenticate and inspect the queue without sending
+        env:
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          TECH_EMAIL_RECIPIENTS: ${{ secrets.TECH_EMAIL_RECIPIENTS }}
+          FINANCE_EMAIL_RECIPIENTS: ${{ secrets.FINANCE_EMAIL_RECIPIENTS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+        run: python -m job_alerts.runner --profile all --check-mail

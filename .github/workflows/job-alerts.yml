@@ -36,18 +36,11 @@ jobs:
     timeout-minutes: 30
     env:
       JOB_ALERT_HOME: ${{ github.workspace }}/state
-      GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
-      TECH_EMAIL_RECIPIENTS: ${{ secrets.TECH_EMAIL_RECIPIENTS }}
-      FINANCE_EMAIL_RECIPIENTS: ${{ secrets.FINANCE_EMAIL_RECIPIENTS }}
-      GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
-      ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
-      ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      USAJOBS_EMAIL: ${{ secrets.USAJOBS_EMAIL }}
-      USAJOBS_API_KEY: ${{ secrets.USAJOBS_API_KEY }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          # A queued schedule may have been created before another run pushed.
+          ref: ${{ github.ref }}
           fetch-depth: 1
       - uses: actions/setup-python@v7.1.0
         with:
@@ -58,7 +51,9 @@ jobs:
         id: window
         run: echo "id=$(python -c 'import time; print(int(time.time() // 21600))')" >> "$GITHUB_OUTPUT"
       - name: Restore source cache
-        uses: actions/cache@v6.1.0
+        id: cache
+        uses: actions/cache/restore@v6.1.0
+        continue-on-error: true
         with:
           path: state/cache
           key: job-sources-v2-${{ runner.os }}-${{ steps.window.outputs.id }}
@@ -71,12 +66,28 @@ jobs:
           TRACK_STATUS: ${{ inputs.track_status }}
         run: python track_job.py "$TRACK_PROFILE" "$TRACK_URL" "$TRACK_STATUS"
       - name: Collect once and process both profiles
+        id: collect
         if: github.event_name == 'schedule' || inputs.track_profile == 'none'
         env:
-          PREVIEW: 'true'  # Hold all mail during queue and sender recovery.
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          TECH_EMAIL_RECIPIENTS: ${{ secrets.TECH_EMAIL_RECIPIENTS }}
+          FINANCE_EMAIL_RECIPIENTS: ${{ secrets.FINANCE_EMAIL_RECIPIENTS }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
+          ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          USAJOBS_EMAIL: ${{ secrets.USAJOBS_EMAIL }}
+          USAJOBS_API_KEY: ${{ secrets.USAJOBS_API_KEY }}
+          PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          PAUSE_SCHEDULED_MAIL: 'true'  # Keep collecting during sender recovery.
         run: |
           if [ "$PREVIEW" = "true" ]; then
             python -m job_alerts.runner --profile all --dry-run
+          elif [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$PAUSE_SCHEDULED_MAIL" = "true" ]; then
+            python -m job_alerts.runner --profile all --queue-only
+          elif [ "$GITHUB_RUN_ATTEMPT" != 1 ] || [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Start a fresh run on main to use current delivery history."
+            exit 1
           else
             python -m job_alerts.runner --profile all --send
           fi
@@ -92,7 +103,14 @@ jobs:
           if git diff --cached --quiet; then
             exit 0
           fi
-          git commit -m "Update alert delivery state [skip ci]"
+          note="Checkpoint job queue and source progress"
+          if [ -f output/health.json ]; then
+            accepted=$(python -c 'import json; print(sum(p["messages_accepted"] for p in json.load(open("output/health.json"))["summary"]["profiles"].values()))') || accepted=unknown
+            note="$note (SMTP messages accepted: $accepted)"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "${{ steps.collect.outcome }}" = skipped ]; then
+            note="Update application status"
+          fi
+          git commit -m "$note [skip ci]"
           for attempt in 1 2 3; do
             git pull --rebase origin "$GITHUB_REF_NAME" || exit 1
             if git push origin "HEAD:$GITHUB_REF_NAME"; then
@@ -101,3 +119,12 @@ jobs:
           done
           echo "::error::Delivery history could not be saved. Inspect this run before retrying to avoid duplicate emails."
           exit 1
+      - name: Save source cache even when mail fails
+        if: >-
+          ${{ !cancelled() && steps.collect.outcome != 'skipped' &&
+          steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-primary-key != '' }}
+        uses: actions/cache/save@v6.1.0
+        continue-on-error: true
+        with:
+          path: state/cache
+          key: ${{ steps.cache.outputs.cache-primary-key }}

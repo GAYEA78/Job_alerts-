@@ -5,6 +5,7 @@ import os
 import re
 import smtplib
 import ssl
+from contextlib import suppress
 from email.message import EmailMessage
 from datetime import datetime, timezone
 from .matching import canonical_url
@@ -28,10 +29,12 @@ def configuration(profile):
     sender=os.environ.get('GMAIL_ADDRESS','').strip()
     variable='TECH_EMAIL_RECIPIENTS' if profile=='tech' else 'FINANCE_EMAIL_RECIPIENTS'
     recipients=address_list(os.environ.get(variable,'').strip())
-    password=os.environ.get('GMAIL_APP_PASSWORD','')
+    # Google displays app passwords in groups separated by spaces.
+    password=''.join(os.environ.get('GMAIL_APP_PASSWORD','').split())
     if not sender or not recipients or not password:
         raise ValueError('Configure GMAIL_ADDRESS, '+variable+' and GMAIL_APP_PASSWORD before sending')
-    address_list(sender)
+    if address_list(sender)!=[sender]:
+        raise ValueError('GMAIL_ADDRESS must contain exactly one address')
     return sender,recipients,password
 
 
@@ -104,15 +107,86 @@ def build_email(profile,jobs,extra=0,degraded=False):
     return subject,body,'\n'.join(lines)
 
 
-def send_email(sender,recipient,password,subject,body,text):
+def message(sender,recipient,subject,body,text):
     msg=EmailMessage()
     msg['Subject']=subject
     msg['From']=sender
     msg['To']=recipient
     msg.set_content(text)
     msg.add_alternative(body,subtype='html')
-    with smtplib.SMTP_SSL('smtp.gmail.com',465,context=ssl.create_default_context(),timeout=30) as smtp:
-        smtp.login(sender,password)
-        refused=smtp.send_message(msg,to_addrs=[recipient])
-        if refused:
-            raise RuntimeError('Mail server refused the recipient')
+    return msg
+
+
+class MailError(RuntimeError):
+    """Only expose the stage, exception type and numeric code to Actions."""
+    def __init__(self,stage,exc):
+        self.stage=stage
+        self.code=getattr(exc,'smtp_code',None)
+        self.auth_rejected=isinstance(exc,smtplib.SMTPAuthenticationError) and self.code in (534,535)
+        detail=' ('+type(exc).__name__+')'
+        if isinstance(self.code,int):
+            detail+=' SMTP '+str(self.code)
+        if self.auth_rejected:
+            detail+=' - check GMAIL_ADDRESS and GMAIL_APP_PASSWORD in Actions secrets'
+        super().__init__('Gmail '+stage+' failed'+detail)
+
+
+class Gmail:
+    """Use one authenticated connection for both profiles on a single run."""
+    def __init__(self):
+        self.client=None
+        self.sender=None
+
+    def connect(self,sender,password):
+        if self.client is not None:
+            if self.sender!=sender:
+                raise ValueError('Sender changed during delivery')
+            return
+        stage='connection'
+        try:
+            self.client=smtplib.SMTP_SSL('smtp.gmail.com',465,context=ssl.create_default_context(),timeout=30)
+            stage='greeting'
+            code,_=self.client.ehlo()
+            if code!=250:
+                raise smtplib.SMTPHeloError(code,b'')
+            stage='authentication'
+            # Preserve the first AUTH reply. login() tries another mechanism
+            # after a 535 and can mask Gmail's rejection as a disconnect.
+            methods=self.client.esmtp_features.get('auth','').upper().split()
+            if 'PLAIN' not in methods:
+                raise smtplib.SMTPNotSupportedError('AUTH PLAIN unavailable over TLS')
+            self.client.auth('PLAIN',lambda challenge=None: '\0'+sender+'\0'+password)
+            self.sender=sender
+        except (OSError,smtplib.SMTPException,UnicodeError) as exc:
+            self.close()
+            raise MailError(stage,exc) from None
+
+    def send(self,sender,recipient,password,subject,body,text):
+        self.connect(sender,password)
+        msg=message(sender,recipient,subject,body,text)
+        try:
+            refused=self.client.send_message(msg,to_addrs=[recipient])
+            if refused:
+                raise smtplib.SMTPRecipientsRefused(refused)
+        except smtplib.SMTPRecipientsRefused:
+            raise
+        except (OSError,smtplib.SMTPException) as exc:
+            # A disconnect during DATA can leave acceptance unknown. Never
+            # automatically re-submit the same message in this connection.
+            raise MailError('submission',exc) from None
+
+    def close(self):
+        if self.client is not None:
+            # Closing the session cannot undo an acknowledged submission.
+            with suppress(OSError,smtplib.SMTPException):
+                self.client.close()
+            self.client=None
+            self.sender=None
+
+
+def send_email(sender,recipient,password,subject,body,text):
+    mail=Gmail()
+    try:
+        mail.send(sender,recipient,password,subject,body,text)
+    finally:
+        mail.close()

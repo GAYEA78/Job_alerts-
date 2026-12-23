@@ -103,10 +103,11 @@ class State:
     def prune(self, profile, recipients, now, retention_days):
         p=self.profile(profile)
         ids={recipient_key(r) for r in recipients}
-        for key in list(p['pending']):
-            if ids and ids.issubset(p['sent'].get(key,{})):
-                del p['pending'][key]
         cutoff=now-retention_days*86400
+        for key,job in list(p['pending'].items()):
+            seen=job.get('last_seen') or job.get('first_seen') or job.get('posted')
+            if (ids and ids.issubset(p['sent'].get(key,{}))) or (seen and seen<cutoff):
+                del p['pending'][key]
         # Deterministic timestamp retention; never truncate an unordered set.
         for key, deliveries in list(p['sent'].items()):
             if deliveries and max(deliveries.values())<cutoff and key not in p['pending'] and key not in p['applications']:

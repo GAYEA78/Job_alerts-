@@ -82,6 +82,8 @@ Python 3.12 is used in CI. No pip install is needed.
 python -m unittest discover -s tests -v
 python -m job_alerts.runner --input tests/sample_jobs.json --dry-run
 python -m job_alerts.runner --profile all --dry-run
+python -m job_alerts.runner --profile all --check-mail
+python -m job_alerts.runner --profile all --queue-only
 python -m job_alerts.runner --profile all --send
 ```
 
@@ -98,7 +100,7 @@ Use these GitHub Actions secrets/environment variables:
 | Variable | Purpose |
 |---|---|
 | `GMAIL_ADDRESS` | Existing sender address |
-| `GMAIL_APP_PASSWORD` | Gmail app password; already configured in the existing workflow |
+| `GMAIL_APP_PASSWORD` | Google app password for the sender account |
 | `TECH_EMAIL_RECIPIENTS` | Comma-separated tech recipients |
 | `FINANCE_EMAIL_RECIPIENTS` | Comma-separated finance/business recipients |
 | `ADZUNA_APP_ID`, `ADZUNA_APP_KEY` | Optional Adzuna access |
@@ -109,21 +111,40 @@ Sender and recipient addresses are loaded exclusively from environment variables
 or GitHub Actions secrets. No personal address defaults remain in the current
 source. Removing addresses from current files does not erase old Git history.
 
-Recipients receive separate messages. Failed recipients are retried without
-resending to recipients already accepted by the mail server. SMTP acceptance is
-not proof of inbox delivery. Delivery history is checkpointed after every recipient;
-a crash between SMTP acceptance and the state write can still cause a duplicate.
+Run **Check Gmail connection** in Actions or use `--check-mail` to verify login
+and see counts for the saved queue. It sends no messages and leaves state untouched.
+For a 534 or 535 rejection, confirm the sender, create a new Google app password
+for that account and update the Actions secret. Never put credentials in Git.
+Scheduled runs wait 12 hours between rejected authentication attempts and
+continue collecting. A fresh manual send bypasses that wait after a successful check.
+
+Recipients receive separate messages over one TLS session. An address rejection
+leaves that recipient queued and processing continues. A shared connection or
+login error stops further sends in that run. Each acceptance updates the local
+checkpoint and that recipient's digest clock. An interruption between acceptance
+and a successful state push can still cause a duplicate. Check the saved history
+before retrying a failed run with accepted mail.
+
+The Actions summary separates `messages_accepted` (messages) from `delivered`
+(listings summed across recipients). SMTP acceptance does not prove inbox delivery.
+Check the sender's bounce notices and a recipient inbox for that.
 
 ## Scheduling and state
 
-GitHub Actions collects hourly at minute 17; schedules are best-effort. Default
-digests are at least six hours apart. `MAX_EMAIL_JOBS = 40`; overflow stays queued.
+GitHub Actions requests collection hourly at minute 17. Actual run times vary.
+Each recipient waits at least six hours between regular digests. The first
+40 eligible jobs go into the digest and overflow stays queued. Delivery rechecks
+the location switch and `HOURS_LOOKBACK` (seven days by default). Undated jobs
+use the last observation time. Older jobs stay out of digests and their pending
+entries expire after the configured retention period.
 Set `IMMEDIATE_HIGH_MATCH_ALERTS = True` to send matches above `HIGH_MATCH_SCORE`
 between digests. It is off by default.
 
-The workflow **Run workflow** button defaults to preview only. Uncheck `dry_run`
-to send. Scheduled runs send automatically. Existing Gmail and Adzuna secrets are
-reused. No new external scheduler or paid AI is required.
+The **Job alerts** workflow defaults to preview on manual runs. To send, start
+a fresh run on main with `dry_run` unchecked and tracking set to `none`. Live
+reruns are blocked to avoid using old history. While scheduled mail is paused,
+`--queue-only` saves matches without contacting Gmail. The pause affects schedules
+only. A manual live run can still send.
 
 `state/alerts_v2.json` records per-recipient delivery fingerprints, queued matches,
 pagination, cooldowns and application statuses. It is committed atomically by the
@@ -138,10 +159,13 @@ directory and do not commit that file. Caches and previews are gitignored.
 
 Source caches are disposable and reused via GitHub Actions cache. One shared
 Remotive feed is refreshed no more than four times a day while cache persists.
-HTTP 429/503 Retry-After values are respected, with longer waits deferred to later
-runs. Cold/evicted caches can require additional requests. Missing API keys are
-reported as disabled sources, not successful searches. Partial failures and budget
-deferrals appear in the Actions summary; predominantly failed searches exit nonzero.
+The workflow attempts to save the cache even if a delivery fails. Each platform
+has a separate board cursor. The client honors Retry-After and keeps the shared
+Workday rate limit. The initial HTTP failure counts as failed. Subsequent blocked
+requests count as deferred. The health summary groups reasons by provider,
+reports missing API keys as disabled and flags partial coverage. Searches with
+zero successful sources or at least 75% failures among attempted sources fail
+independently of mail status.
 
 ## Track applications
 

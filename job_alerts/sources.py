@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from urllib.parse import urlencode
 import settings
-from .http import SourceError, BudgetExceeded
+from .http import SourceError, SourceDeferred
 from .locations import location_matches, search_states
 from .matching import clean_text, title_excluded, canonical_url
 
@@ -83,7 +83,7 @@ class Collector:
             for job in fn():
                 if job.get('url'):
                     jobs.append(job)
-        except BudgetExceeded as exc:
+        except SourceDeferred as exc:
             status,error='deferred',str(exc)
         except SourceError as exc:
             status,error='failed',str(exc)
@@ -288,6 +288,42 @@ class Collector:
                 continue
             yield normalize(j.get('company_name'),j.get('title'),j.get('locations') or [],j['url'],j.get('date_posted'),'', 'Simplify',entry_verified=True,sponsorship=j.get('sponsorship',''),category=j.get('category',''))
 
+    def select_boards(self,discovered,manual):
+        """Rotate each platform separately so the long Workday tail never owns a run."""
+        dead=self.state.data.setdefault('dead_boards',{})
+        active={}
+        for platform,found in discovered.items():
+            boards=sorted(found|set(manual[platform]))
+            active[platform]=[b for b in boards if dead.get(platform+':'+str(b),0)<=self.now]
+        order=list(active)
+        start=self.page_start('boards')%max(1,len(order))
+        order=order[start:]+order[:start]
+        taken={platform:0 for platform in order}
+        selected=[]
+        while len(selected)<settings.MAX_BOARDS_PER_RUN:
+            before=len(selected)
+            for platform in order:
+                boards=active[platform]
+                if taken[platform]>=len(boards):
+                    continue
+                if platform=='workday' and taken[platform]>=settings.MAX_WORKDAY_REQUESTS_PER_RUN:
+                    continue
+                pos=(self.page_start('boards:'+platform)+taken[platform])%len(boards)
+                selected.append((platform,boards[pos]))
+                taken[platform]+=1
+                if len(selected)==settings.MAX_BOARDS_PER_RUN:
+                    break
+            if len(selected)==before:
+                break
+        for platform,count in taken.items():
+            if count:
+                key='boards:'+platform
+                self.cursor(key,(self.page_start(key)+count)%len(active[platform]))
+        self.cursor('boards',(start+1)%max(1,len(order)))
+        self.state.data['discovery']={'known_boards':sum(map(len,active.values())),
+                                      'scheduled_boards':len(selected),'updated_at':self.now}
+        return selected
+
     def collect(self):
         try:
             feed=self.fetch(SIMPLIFY_URL,ttl=21600)
@@ -297,7 +333,8 @@ class Collector:
         except SourceError as exc:
             feed=[]
             jobs=[]
-            self.reports.append({'source':'Simplify','status':'failed','jobs':0,'error':str(exc)})
+            status='deferred' if isinstance(exc,SourceDeferred) else 'failed'
+            self.reports.append({'source':'Simplify','status':status,'jobs':0,'error':str(exc)})
         discovered={p:set() for p in DISCOVERY}
         for j in feed:
             for platform,pattern in DISCOVERY.items():
@@ -305,19 +342,7 @@ class Collector:
                 if m:
                     discovered[platform].add(m.groups() if platform=='workday' else m[1])
         manual={'greenhouse':settings.GREENHOUSE_COMPANIES,'lever':settings.LEVER_COMPANIES,'ashby':settings.ASHBY_COMPANIES,'workday':settings.WORKDAY_COMPANIES,'smartrecruiters':settings.SMARTRECRUITERS_COMPANIES,'bamboohr':settings.BAMBOOHR_COMPANIES}
-        tasks=[]
-        # Interleave platforms so a large Workday list cannot starve other APIs.
-        per_platform=[]
-        for platform,found in discovered.items():
-            boards=sorted(found|set(manual[platform]))
-            per_platform.append([(platform,board) for board in boards])
-        for i in range(max((len(x) for x in per_platform),default=0)):
-            tasks.extend(x[i] for x in per_platform if i<len(x))
-        dead=self.state.data.setdefault('dead_boards',{})
-        tasks=[(platform,board) for platform,board in tasks if dead.get(platform+':'+str(board),0)<=self.now]
-        start=self.page_start('boards')%max(1,len(tasks))
-        selected=(tasks[start:]+tasks[:start])[:settings.MAX_BOARDS_PER_RUN]
-        self.cursor('boards',(start+len(selected))%max(1,len(tasks)))
+        selected=self.select_boards(discovered,manual)
         work=[(platform+':'+str(board),lambda p=platform,b=board:getattr(self,p)(b)) for platform,board in selected]
         work.extend([('The Muse',self.muse),('Remotive',self.remotive),('RemoteOK',self.remoteok)])
         for name,required,fn in [('USAJobs',('USAJOBS_EMAIL','USAJOBS_API_KEY'),self.usajobs),('Adzuna',('ADZUNA_APP_ID','ADZUNA_APP_KEY'),self.adzuna)]:
@@ -329,5 +354,4 @@ class Collector:
             futures=[pool.submit(self.run,name,fn) for name,fn in work]
             for future in as_completed(futures):
                 jobs.extend(future.result())
-        self.state.data['discovery']={'known_boards':len(tasks),'scheduled_boards':len(selected),'updated_at':self.now}
         return jobs

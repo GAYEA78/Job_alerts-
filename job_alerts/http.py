@@ -17,7 +17,11 @@ class SourceError(RuntimeError):
     pass
 
 
-class BudgetExceeded(SourceError):
+class SourceDeferred(SourceError):
+    """No request was sent for this operation."""
+
+
+class BudgetExceeded(SourceDeferred):
     pass
 
 
@@ -69,7 +73,7 @@ class HttpClient:
             host_lock=self.host_locks.setdefault(group,threading.Lock())
         with host_lock:
             if self.cooldowns.get(group,0)>self.clock():
-                raise SourceError('Source cooling down after an earlier failure')
+                raise SourceDeferred('Provider cooldown active')
             interval=settings.WORKDAY_INTERVAL_SECONDS if group=='workday' else settings.HOST_INTERVAL_SECONDS
             for attempt in range(settings.HTTP_ATTEMPTS):
                 with self.lock:

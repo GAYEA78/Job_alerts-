@@ -18,6 +18,7 @@ INCLUDE_CROSSOVER_ROLES = True  # Consider suitable roles from either profile's 
 MAX_EMAIL_JOBS = 40
 EMAIL_WHEN_EMPTY = False
 DIGEST_MIN_HOURS = 6         # Queue remaining matches; don't drop at the email cap.
+GMAIL_AUTH_RETRY_HOURS = 12  # Scheduled runs still collect during an authentication outage.
 IMMEDIATE_HIGH_MATCH_ALERTS = False
 HIGH_MATCH_SCORE = 90
 
