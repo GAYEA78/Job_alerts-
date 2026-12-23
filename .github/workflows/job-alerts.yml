@@ -73,7 +73,7 @@ jobs:
       - name: Collect once and process both profiles
         if: github.event_name == 'schedule' || inputs.track_profile == 'none'
         env:
-          PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          PREVIEW: 'true'  # Hold all mail during queue and sender recovery.
         run: |
           if [ "$PREVIEW" = "true" ]; then
             python -m job_alerts.runner --profile all --dry-run
