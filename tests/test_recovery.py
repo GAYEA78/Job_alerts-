@@ -179,6 +179,19 @@ class MailTests(unittest.TestCase):
         self.assertEqual(State(self.home).profile('tech')['last_digest'], NOW)
         self.factory.assert_called_once()
 
+    def test_dated_catch_up_excludes_undated_and_out_of_window_jobs(self):
+        cutoff = NOW-settings.HOURS_LOOKBACK*3600
+        self.state.enqueue('tech', [listing(2, cutoff), listing(3, cutoff-1),
+                                    listing(4, None), listing(5, NOW+1)], NOW)
+        self.state.save()
+        os.environ['JOB_ALERTS_DATED_ONLY'] = 'true'
+        self.assertEqual(self.invoke('--send'), 0)
+        self.assertTrue(self.health['dated_only'])
+        self.assertEqual(self.health['profiles']['tech']['eligible_by_recipient'], [2, 2])
+        sent = State(self.home).profile('tech')['sent']
+        self.assertEqual(set(sent), {listing(1)['url'], listing(2)['url']})
+        self.assertEqual(self.server.send_message.call_count, 4)
+
     def test_age_boundary_and_unknown_posting_date(self):
         cutoff = NOW-settings.HOURS_LOOKBACK*3600
         self.state.enqueue('tech', [listing(2, cutoff-1), listing(3, cutoff), listing(4, None)], NOW)

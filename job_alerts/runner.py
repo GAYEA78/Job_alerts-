@@ -20,17 +20,22 @@ def ranked(jobs):
     return sorted(jobs,key=lambda j:(-j['score'],-(j.get('posted') or 0),j['url']))
 
 
+def within_window(job,now):
+    stamp=job.get('posted')
+    if not stamp and os.environ.get('JOB_ALERTS_DATED_ONLY')!='true':
+        stamp=job.get('last_seen') or job.get('first_seen')
+    return bool(stamp and now-settings.HOURS_LOOKBACK*3600<=stamp<=now)
+
+
 def pending_digest(state,profile,recipient,now):
     """Use the same age, location, history and cadence rules for checks and sends."""
     p=state.profile(profile)
     last=p.get('digest_by_recipient',{}).get(recipient_key(recipient),p['last_digest'])
     due=now-last>=settings.DIGEST_MIN_HOURS*3600
-    cutoff=now-settings.HOURS_LOOKBACK*3600
     jobs=[]
     stale=0
     for original in state.pending(profile,recipient):
-        stamp=original.get('posted') or original.get('last_seen') or original.get('first_seen')
-        if not stamp or stamp<cutoff:
+        if not within_window(original,now):
             stale+=1
             continue
         locs=matching_locations(original.get('locations',[]))
@@ -192,11 +197,14 @@ def main(default_profile=None):
     matches=match_profiles(merged,now)
     summary['shared_matches']=sum(len(j.get('matching_profiles',[]))>1 for j in matches['tech'])
     summary['providers']=provider_counts(reports)
+    summary['dated_only']=os.environ.get('JOB_ALERTS_DATED_ONLY')=='true'
     summary['mode']='send' if send else 'queue' if args.queue_only else 'preview'
     summary['sources_unhealthy']=unhealthy
     args.output.mkdir(parents=True,exist_ok=True)
     for profile in profiles:
         jobs=ranked(matches[profile])
+        if summary['dated_only']:
+            jobs=[j for j in jobs if within_window(j,now)]
         if (send or args.queue_only) and settings.ENABLE_AI:
             uncertain=[j for j in jobs if j['confidence']=='review']
             verdicts=classify(uncertain,profile,state,now)

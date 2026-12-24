@@ -9,6 +9,10 @@ on:
         description: 'Preview only: no email and no delivery history changes'
         type: boolean
         default: true
+      dated_only:
+        description: 'Catch-up filter: require a posting date within the lookback window'
+        type: boolean
+        default: false
       track_profile:
         description: 'Optional application tracking profile'
         type: choice
@@ -79,6 +83,7 @@ jobs:
           USAJOBS_EMAIL: ${{ secrets.USAJOBS_EMAIL }}
           USAJOBS_API_KEY: ${{ secrets.USAJOBS_API_KEY }}
           PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          JOB_ALERTS_DATED_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.dated_only }}
           PAUSE_SCHEDULED_MAIL: 'true'  # Keep collecting during sender recovery.
         run: |
           if [ "$PREVIEW" = "true" ]; then

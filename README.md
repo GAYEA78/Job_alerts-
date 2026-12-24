@@ -144,7 +144,10 @@ The **Job alerts** workflow defaults to preview on manual runs. To send, start
 a fresh run on main with `dry_run` unchecked and tracking set to `none`. Live
 reruns are blocked to avoid using old history. While scheduled mail is paused,
 `--queue-only` saves matches without contacting Gmail. The pause affects schedules
-only. A manual live run can still send.
+only. A manual live run can still send. For a catch-up, select `dated_only`
+to require a known posting date within the lookback window. This applies to
+both newly collected and queued matches. Scheduled runs keep the normal
+fallback for undated listings.
 
 `state/alerts_v2.json` records per-recipient delivery fingerprints, queued matches,
 pagination, cooldowns and application statuses. It is committed atomically by the
