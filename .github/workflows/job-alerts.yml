@@ -84,7 +84,7 @@ jobs:
           USAJOBS_API_KEY: ${{ secrets.USAJOBS_API_KEY }}
           PREVIEW: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
           JOB_ALERTS_DATED_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.dated_only }}
-          PAUSE_SCHEDULED_MAIL: 'true'  # Keep collecting during sender recovery.
+          PAUSE_SCHEDULED_MAIL: 'false'  # Set to 'true' to collect without sending during maintenance.
         run: |
           if [ "$PREVIEW" = "true" ]; then
             python -m job_alerts.runner --profile all --dry-run
